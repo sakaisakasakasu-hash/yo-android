@@ -1,0 +1,43 @@
+name: Build YaneuraOu for Android (Tsuyoura 11 mini)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [ARMV8_DOTPROD, ARMV8]
+    steps:
+      - name: Clone YaneuraOu (public source)
+        run: git clone --depth 1 https://github.com/yaneurao/YaneuraOu.git
+
+      - name: Show source version
+        working-directory: YaneuraOu
+        run: git log -1 --format='%h %cd %s'
+
+      - name: Build for Android arm64
+        working-directory: YaneuraOu/source
+        run: |
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          ls "$NDK_BIN" | grep aarch64-linux-android29-clang++
+          make -j4 normal \
+            COMPILER="$NDK_BIN/aarch64-linux-android29-clang++" \
+            YANEURAOU_EDITION=YANEURAOU_ENGINE_SFNN_ka2_4096_8_64_progress8 \
+            TARGET_CPU=${{ matrix.cpu }}
+          ls -l
+
+      - name: Collect result
+        run: |
+          mkdir out
+          cp YaneuraOu/source/YaneuraOu-by-* out/
+          file out/*
+          ls -l out
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaneuraou-android-${{ matrix.cpu }}
+          path: out/
