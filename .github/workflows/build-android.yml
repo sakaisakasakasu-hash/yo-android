@@ -25,13 +25,19 @@ jobs:
           printf '!<arch>\n' | sudo tee "$SYSROOT_LIB/libpthread.a" > /dev/null
           ls -l "$SYSROOT_LIB/libpthread.a"
 
+      - name: Make a compiler wrapper that links libc++ statically
+        run: |
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          WRAP="$RUNNER_TEMP/aarch64-linux-android29-clang++-static"
+          printf '#!/bin/sh\nexec "%s/aarch64-linux-android29-clang++" -static-libstdc++ "$@"\n' "$NDK_BIN" > "$WRAP"
+          chmod +x "$WRAP"
+          cat "$WRAP"
+
       - name: Build for Android arm64
         working-directory: YaneuraOu/source
         run: |
-          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          ls "$NDK_BIN" | grep aarch64-linux-android29-clang++
           make -j4 normal \
-            COMPILER="$NDK_BIN/aarch64-linux-android29-clang++" \
+            COMPILER="$RUNNER_TEMP/aarch64-linux-android29-clang++-static" \
             YANEURAOU_EDITION=YANEURAOU_ENGINE_SFNN_ka2_4096_8_64_progress8 \
             TARGET_CPU=${{ matrix.cpu }}
           ls -l
@@ -42,6 +48,11 @@ jobs:
           cp YaneuraOu/source/YaneuraOu-by-* out/
           file out/*
           ls -l out
+          readelf -d out/YaneuraOu-by-* | grep NEEDED
+          if readelf -d out/YaneuraOu-by-* | grep -q 'libc++_shared'; then
+            echo "ERROR: still depends on libc++_shared.so"
+            exit 1
+          fi
 
       - name: Upload
         uses: actions/upload-artifact@v4
