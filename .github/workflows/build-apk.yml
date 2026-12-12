@@ -1,0 +1,108 @@
+name: Build ShogiDroid2 engine APK (Tsuyoura 11 mini)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [ARMV8_DOTPROD, ARMV8]
+    env:
+      PKG: com.siganus.oexengine.tuyoura11mini
+    steps:
+      - name: Clone sources
+        run: |
+          git clone --depth 1 https://github.com/yaneurao/YaneuraOu.git
+          git clone --depth 1 https://github.com/ai5/OEXEngine.git
+          git -C YaneuraOu log -1 --format='YaneuraOu %h %cd %s'
+          git -C OEXEngine log -1 --format='OEXEngine %h %cd %s'
+
+      - name: Add empty libpthread stub (Android has pthread inside libc)
+        run: |
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SYSROOT_LIB="$NDK_BIN/../sysroot/usr/lib/aarch64-linux-android/29"
+          printf '!<arch>\n' | sudo tee "$SYSROOT_LIB/libpthread.a" > /dev/null
+
+      - name: Make a compiler wrapper that links libc++ statically
+        run: |
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          WRAP="$RUNNER_TEMP/aarch64-linux-android29-clang++-static"
+          printf '#!/bin/sh\nexec "%s/aarch64-linux-android29-clang++" -static-libstdc++ "$@"\n' "$NDK_BIN" > "$WRAP"
+          chmod +x "$WRAP"
+
+      - name: Build engine
+        working-directory: YaneuraOu/source
+        run: |
+          make -j4 normal \
+            COMPILER="$RUNNER_TEMP/aarch64-linux-android29-clang++-static" \
+            YANEURAOU_EDITION=YANEURAOU_ENGINE_SFNN_ka2_4096_8_64_progress8 \
+            TARGET_CPU=${{ matrix.cpu }}
+          file YaneuraOu-by-*
+          readelf -d YaneuraOu-by-* | grep NEEDED
+          if readelf -d YaneuraOu-by-* | grep -q 'libc++_shared'; then
+            echo "ERROR: still depends on libc++_shared.so"
+            exit 1
+          fi
+
+      - name: Download evaluation function (Tsuyoura-ou 11 mini, MIT License)
+        run: |
+          sudo apt-get install -y p7zip-full > /dev/null
+          curl -fSL -o eval.7z "https://storage.yaneu.com/yaneuraou/TuyouraOu11mini-SFNN_ka2_4096_8_64_progress8-epoch0010-20261003.7z"
+          mkdir evaltmp
+          7z x -y -oevaltmp eval.7z > /dev/null
+          find evaltmp -type f -exec ls -l {} \;
+
+      - name: Assemble the OEX engine project
+        run: |
+          cd OEXEngine/app/src/main
+          # engine binary (only arm64)
+          rm -rf jniLibs/x86_64
+          cp "$GITHUB_WORKSPACE/YaneuraOu/source/YaneuraOu-by-gcc" jniLibs/arm64-v8a/libyaneuraou.so
+          chmod 755 jniLibs/arm64-v8a/libyaneuraou.so
+          # evaluation function -> assets/engine_data/eval
+          EVALSRC="$(dirname "$(find "$GITHUB_WORKSPACE/evaltmp" -name nn.bin | head -1)")"
+          mkdir -p assets/engine_data/eval
+          cp "$EVALSRC"/* assets/engine_data/eval/
+          ls -l assets/engine_data/eval
+          # engine list
+          cat > res/xml/enginelist.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <enginelist>
+              <engine
+                  name="Tsuyoura-Ou 11 mini"
+                  filename="libyaneuraou.so"
+                  target="arm64-v8a"
+                  assets="engine_data"/>
+          </enginelist>
+          EOF
+          printf 'Tsuyoura-Ou 11 mini / YaneuraOu\nyaneurao\n' > assets/engine_data/engine_name.txt
+          printf 'option name BookFile type combo default no_book var no_book\n' > assets/engine_data/engine_options.txt
+          # package name / provider authority
+          cd "$GITHUB_WORKSPACE/OEXEngine/app"
+          sed -i "s/applicationId = \"com.siganus.oexengine\"/applicationId = \"$PKG\"/" build.gradle.kts
+          sed -i "s#android:value=\"com.siganus.oexengine.ShogiEngineProvider\"#android:value=\"$PKG.ShogiEngineProvider\"#; s#android:authorities=\"com.siganus.oexengine.ShogiEngineProvider\"#android:authorities=\"$PKG.ShogiEngineProvider\"#" src/main/AndroidManifest.xml
+          sed -i 's#>OEXEngine<#>Tsuyoura11mini<#' src/main/res/values/strings.xml
+          grep -n "applicationId" build.gradle.kts
+          grep -n "oexengine" src/main/AndroidManifest.xml
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build APK
+        working-directory: OEXEngine
+        run: |
+          chmod +x gradlew
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          ./gradlew --no-daemon assembleDebug
+          ls -l app/build/outputs/apk/debug/
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsuyoura11mini-apk-${{ matrix.cpu }}
+          path: OEXEngine/app/build/outputs/apk/debug/*.apk
